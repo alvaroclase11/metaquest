@@ -1,0 +1,1424 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VR Arcade - Meta Quest</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a1a;
+      color: #fff;
+      font-family: 'Courier New', monospace;
+      overflow: hidden;
+    }
+    #overlay {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      background: radial-gradient(ellipse at center, #0d0d2b 0%, #000 100%);
+      z-index: 100;
+    }
+    .arcade-title {
+      font-size: 3.5rem;
+      font-weight: 900;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      background: linear-gradient(90deg, #ff00ff, #00ffff, #ff00ff);
+      background-size: 200%;
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: shimmer 3s infinite linear;
+      text-shadow: none;
+      margin-bottom: 0.5rem;
+    }
+    .subtitle { color: #888; letter-spacing: 0.3em; font-size: 0.9rem; margin-bottom: 3rem; }
+    @keyframes shimmer { 0%{background-position:0%} 100%{background-position:200%} }
+    .enter-btn {
+      padding: 1rem 3rem;
+      background: transparent;
+      border: 2px solid #00ffff;
+      color: #00ffff;
+      font-family: inherit;
+      font-size: 1.2rem;
+      letter-spacing: 0.2em;
+      cursor: pointer;
+      transition: all 0.3s;
+      text-transform: uppercase;
+      position: relative;
+      overflow: hidden;
+    }
+    .enter-btn::before {
+      content: '';
+      position: absolute; inset: 0;
+      background: #00ffff;
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 0.3s;
+      z-index: -1;
+    }
+    .enter-btn:hover { color: #000; }
+    .enter-btn:hover::before { transform: scaleX(1); }
+    #canvas { display: block; width: 100%; height: 100vh; }
+    #info {
+      position: fixed; top: 20px; left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,0.7);
+      border: 1px solid #333;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      color: #aaa;
+      text-align: center;
+      display: none;
+    }
+    #score-display {
+      position: fixed; top: 20px; right: 20px;
+      background: rgba(0,0,0,0.8);
+      border: 1px solid #00ffff;
+      padding: 15px 20px;
+      border-radius: 8px;
+      display: none;
+      min-width: 150px;
+    }
+    #score-display h3 { color: #00ffff; font-size: 0.8rem; letter-spacing: 0.2em; margin-bottom: 5px; }
+    #score-display .score { font-size: 2rem; color: #fff; font-weight: bold; }
+    .warning { color: #ff6b35; font-size: 0.75rem; margin-top: 1rem; max-width: 400px; text-align: center; line-height: 1.5; }
+  </style>
+</head>
+<body>
+
+<div id="overlay">
+  <div class="arcade-title">VR ARCADE</div>
+  <div class="subtitle">META QUEST EXPERIENCE</div>
+  <button class="enter-btn" id="vrBtn">ENTRAR EN VR</button>
+  <p class="warning">⚠️ Requiere Meta Quest o navegador compatible con WebXR. Para jugar en escritorio usa ratón + WASD.</p>
+</div>
+
+<canvas id="canvas"></canvas>
+<div id="info">Mueve los controladores · Gatillo para interactuar</div>
+<div id="score-display">
+  <h3 id="game-name">SCORE</h3>
+  <div class="score" id="score-val">0</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+// ─── SCENE SETUP ──────────────────────────────────────────────────────────────
+const canvas = document.getElementById('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.8;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050510);
+scene.fog = new THREE.FogExp2(0x050510, 0.04);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.01, 100);
+camera.position.set(0, 1.6, 0);
+
+// Player group for VR locomotion
+const playerGroup = new THREE.Group();
+playerGroup.position.set(0, 0, 8);
+scene.add(playerGroup);
+playerGroup.add(camera);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ─── AUDIO CONTEXT ────────────────────────────────────────────────────────────
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+function playTone(freq, type='sine', duration=0.1, gain=0.3) {
+  try {
+    const ctx = getAudio();
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.connect(g); g.connect(ctx.destination);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.5, ctx.currentTime + duration);
+    g.gain.setValueAtTime(gain, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+    osc.start(); osc.stop(ctx.currentTime + duration);
+  } catch(e) {}
+}
+function playStrike() {
+  playTone(200, 'sawtooth', 0.3, 0.4);
+  setTimeout(() => playTone(150, 'square', 0.2, 0.3), 100);
+}
+function playGoalSound() {
+  [400,500,600,800].forEach((f,i) => setTimeout(() => playTone(f,'sine',0.15,0.4), i*80));
+}
+function playSaveSound() {
+  playTone(300, 'triangle', 0.2, 0.5);
+  setTimeout(() => playTone(400, 'sine', 0.2, 0.4), 100);
+}
+
+// ─── LIGHTS ───────────────────────────────────────────────────────────────────
+const ambientLight = new THREE.AmbientLight(0x1a1a3a, 1.5);
+scene.add(ambientLight);
+
+// Neon ceiling lights
+const ceilingLightColors = [0xff00ff, 0x00ffff, 0xff6600, 0x00ff88];
+const ceilingLights = [];
+for (let i = 0; i < 4; i++) {
+  const light = new THREE.PointLight(ceilingLightColors[i], 3, 15);
+  light.position.set(
+    (i < 2 ? -1 : 1) * 6,
+    4.5,
+    i % 2 === 0 ? -5 : 5
+  );
+  light.castShadow = true;
+  scene.add(light);
+  ceilingLights.push(light);
+}
+
+const spotLight = new THREE.SpotLight(0xffffff, 2, 30, Math.PI / 4, 0.3);
+spotLight.position.set(0, 6, 0);
+spotLight.castShadow = true;
+scene.add(spotLight);
+
+// ─── ARCADE ROOM ──────────────────────────────────────────────────────────────
+function createCheckerTexture(c1, c2, size=8) {
+  const canvas2 = document.createElement('canvas');
+  canvas2.width = canvas2.height = 256;
+  const ctx = canvas2.getContext('2d');
+  const s = 256 / size;
+  for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) {
+    ctx.fillStyle = (i + j) % 2 === 0 ? c1 : c2;
+    ctx.fillRect(i * s, j * s, s, s);
+  }
+  const tex = new THREE.CanvasTexture(canvas2);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createNeonGridTexture() {
+  const canvas2 = document.createElement('canvas');
+  canvas2.width = canvas2.height = 512;
+  const ctx = canvas2.getContext('2d');
+  ctx.fillStyle = '#050510';
+  ctx.fillRect(0, 0, 512, 512);
+  ctx.strokeStyle = '#1a1a4a';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 512; i += 32) {
+    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+  }
+  // Glowing lines
+  ctx.strokeStyle = '#00ffff';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = '#00ffff';
+  ctx.shadowBlur = 10;
+  for (let i = 0; i <= 512; i += 128) {
+    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas2);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  return tex;
+}
+
+// Floor
+const floorGeo = new THREE.PlaneGeometry(40, 40);
+const floorMat = new THREE.MeshStandardMaterial({
+  map: createNeonGridTexture(),
+  roughness: 0.2, metalness: 0.8,
+  color: 0x111133
+});
+const floor = new THREE.Mesh(floorGeo, floorMat);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// Ceiling
+const ceilGeo = new THREE.PlaneGeometry(40, 40);
+const ceilMat = new THREE.MeshStandardMaterial({ color: 0x050510, roughness: 0.9 });
+const ceil = new THREE.Mesh(ceilGeo, ceilMat);
+ceil.rotation.x = Math.PI / 2;
+ceil.position.y = 6;
+scene.add(ceil);
+
+// Walls
+function createWall(w, h, pos, rot, color = 0x0a0a20) {
+  const geo = new THREE.PlaneGeometry(w, h);
+  const mat = new THREE.MeshStandardMaterial({
+    color, roughness: 0.7, metalness: 0.3
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.copy(pos);
+  if (rot) mesh.rotation.copy(rot);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+createWall(40, 6, new THREE.Vector3(0, 3, -20), null);
+createWall(40, 6, new THREE.Vector3(0, 3, 20), new THREE.Euler(0, Math.PI, 0));
+createWall(40, 6, new THREE.Vector3(-20, 3, 0), new THREE.Euler(0, Math.PI / 2, 0));
+createWall(40, 6, new THREE.Vector3(20, 3, 0), new THREE.Euler(0, -Math.PI / 2, 0));
+
+// Neon wall strips
+function addNeonStrip(color, pos, length, dir='x') {
+  const geo = new THREE.BoxGeometry(
+    dir === 'x' ? length : 0.05,
+    0.05,
+    dir === 'z' ? length : 0.05
+  );
+  const mat = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 3, roughness: 0.1
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.copy(pos);
+  scene.add(mesh);
+}
+
+// Floor neon border
+addNeonStrip(0xff00ff, new THREE.Vector3(0, 0.02, -19), 38, 'x');
+addNeonStrip(0xff00ff, new THREE.Vector3(0, 0.02, 19), 38, 'x');
+addNeonStrip(0x00ffff, new THREE.Vector3(-19, 0.02, 0), 38, 'z');
+addNeonStrip(0x00ffff, new THREE.Vector3(19, 0.02, 0), 38, 'z');
+
+// Ceiling neon cross
+addNeonStrip(0xff6600, new THREE.Vector3(0, 5.95, 0), 38, 'x');
+addNeonStrip(0x00ff88, new THREE.Vector3(0, 5.95, 0), 38, 'z');
+
+// ─── ARCADE MACHINES (decorative) ─────────────────────────────────────────────
+function createArcadeCabinet(pos, color) {
+  const group = new THREE.Group();
+  // Body
+  const bodyGeo = new THREE.BoxGeometry(0.7, 1.8, 0.5);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.3, metalness: 0.7 });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.position.y = 0.9;
+  body.castShadow = true;
+  group.add(body);
+  // Screen
+  const screenGeo = new THREE.BoxGeometry(0.55, 0.45, 0.02);
+  const screenMat = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 1.5
+  });
+  const screen = new THREE.Mesh(screenGeo, screenMat);
+  screen.position.set(0, 1.2, 0.26);
+  group.add(screen);
+  // Marquee
+  const marqueeGeo = new THREE.BoxGeometry(0.65, 0.15, 0.05);
+  const marqueeMat = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 2
+  });
+  const marquee = new THREE.Mesh(marqueeGeo, marqueeMat);
+  marquee.position.set(0, 1.7, 0.22);
+  group.add(marquee);
+  // Controls panel
+  const panelGeo = new THREE.BoxGeometry(0.65, 0.25, 0.35);
+  const panelMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+  const panel = new THREE.Mesh(panelGeo, panelMat);
+  panel.position.set(0, 0.65, 0.15);
+  panel.rotation.x = -0.3;
+  group.add(panel);
+
+  group.position.copy(pos);
+  scene.add(group);
+  return group;
+}
+
+// Arcade cabinets along walls
+const cabinetColors = [0xff00ff, 0x00ffff, 0xff6600, 0x00ff00, 0xff0066, 0x0066ff];
+[-14, -10, -6, 6, 10, 14].forEach((x, i) => {
+  createArcadeCabinet(new THREE.Vector3(x, 0, -18.5), cabinetColors[i]);
+});
+[-14, -10, -6, 6, 10, 14].forEach((x, i) => {
+  const c = createArcadeCabinet(new THREE.Vector3(x, 0, 18.5), cabinetColors[(i + 3) % 6]);
+  c.rotation.y = Math.PI;
+});
+
+// ─── GAME SELECTION AREA (Center Lobby) ───────────────────────────────────────
+const lobbyGroup = new THREE.Group();
+scene.add(lobbyGroup);
+
+// Podium base
+const podiumGeo = new THREE.CylinderGeometry(2.5, 3, 0.15, 32);
+const podiumMat = new THREE.MeshStandardMaterial({
+  color: 0x111133, metalness: 0.9, roughness: 0.1
+});
+const podium = new THREE.Mesh(podiumGeo, podiumMat);
+podium.position.set(0, 0.075, 8);
+scene.add(podium);
+
+// Podium neon ring
+const ringGeo = new THREE.TorusGeometry(2.6, 0.05, 8, 64);
+const ringMat = new THREE.MeshStandardMaterial({
+  color: 0xff00ff, emissive: 0xff00ff, emissiveIntensity: 3
+});
+const ring = new THREE.Mesh(ringGeo, ringMat);
+ring.rotation.x = -Math.PI / 2;
+ring.position.set(0, 0.16, 8);
+scene.add(ring);
+
+// ─── GAME PORTALS ─────────────────────────────────────────────────────────────
+let currentGame = 'lobby';
+const portals = [];
+
+function createPortal(pos, color, label, gameId) {
+  const group = new THREE.Group();
+
+  // Portal frame
+  const frameOuter = new THREE.TorusGeometry(1.1, 0.12, 16, 64);
+  const frameMat = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 2, metalness: 0.8
+  });
+  const frame = new THREE.Mesh(frameOuter, frameMat);
+  group.add(frame);
+
+  // Portal surface (animated)
+  const portalGeo = new THREE.CircleGeometry(0.98, 64);
+  const portalCanvas = document.createElement('canvas');
+  portalCanvas.width = portalCanvas.height = 256;
+  const pCtx = portalCanvas.getContext('2d');
+  const grad = pCtx.createRadialGradient(128, 128, 10, 128, 128, 120);
+  const hex = '#' + color.toString(16).padStart(6, '0');
+  grad.addColorStop(0, hex + 'ff');
+  grad.addColorStop(0.5, hex + '88');
+  grad.addColorStop(1, hex + '11');
+  pCtx.fillStyle = grad;
+  pCtx.fillRect(0, 0, 256, 256);
+  const portalTex = new THREE.CanvasTexture(portalCanvas);
+  const portalMat = new THREE.MeshBasicMaterial({
+    map: portalTex, transparent: true, opacity: 0.8, side: THREE.DoubleSide
+  });
+  const portalMesh = new THREE.Mesh(portalGeo, portalMat);
+  group.add(portalMesh);
+
+  // Label
+  const labelCanvas = document.createElement('canvas');
+  labelCanvas.width = 512; labelCanvas.height = 128;
+  const lCtx = labelCanvas.getContext('2d');
+  lCtx.fillStyle = 'transparent';
+  lCtx.clearRect(0, 0, 512, 128);
+  lCtx.font = 'bold 56px "Courier New"';
+  lCtx.fillStyle = '#' + color.toString(16).padStart(6, '0');
+  lCtx.shadowColor = '#' + color.toString(16).padStart(6, '0');
+  lCtx.shadowBlur = 20;
+  lCtx.textAlign = 'center';
+  lCtx.fillText(label, 256, 80);
+  const labelTex = new THREE.CanvasTexture(labelCanvas);
+  const labelGeo = new THREE.PlaneGeometry(2.2, 0.55);
+  const labelMat = new THREE.MeshBasicMaterial({ map: labelTex, transparent: true, side: THREE.DoubleSide });
+  const labelMesh = new THREE.Mesh(labelGeo, labelMat);
+  labelMesh.position.y = -1.5;
+  group.add(labelMesh);
+
+  group.position.copy(pos);
+  scene.add(group);
+
+  portals.push({ group, color, gameId, frame, portalMesh, pos: pos.clone() });
+  return group;
+}
+
+createPortal(new THREE.Vector3(-3, 1.5, 5), 0x00ccff, 'BOLOS', 'bowling');
+createPortal(new THREE.Vector3(3, 1.5, 5), 0xff4400, 'PORTERO', 'goalkeeper');
+
+// ─── BOWLING GAME ─────────────────────────────────────────────────────────────
+const bowlingGroup = new THREE.Group();
+bowlingGroup.visible = false;
+scene.add(bowlingGroup);
+
+// Lane
+const laneGeo = new THREE.BoxGeometry(1.8, 0.05, 18);
+const laneMat = new THREE.MeshStandardMaterial({
+  color: 0xd4a843, roughness: 0.8, metalness: 0.1
+});
+const lane = new THREE.Mesh(laneGeo, laneMat);
+lane.position.set(0, 0.025, -5);
+lane.receiveShadow = true;
+bowlingGroup.add(lane);
+
+// Lane gutters
+[-1, 1].forEach(side => {
+  const gutterGeo = new THREE.BoxGeometry(0.15, 0.04, 18);
+  const gutterMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+  const gutter = new THREE.Mesh(gutterGeo, gutterMat);
+  gutter.position.set(side * 0.975, 0.02, -5);
+  bowlingGroup.add(gutter);
+});
+
+// Lane arrows (guides)
+for (let i = -0.4; i <= 0.4; i += 0.2) {
+  const arrowGeo = new THREE.ConeGeometry(0.03, 0.1, 6);
+  const arrowMat = new THREE.MeshStandardMaterial({
+    color: 0xff3300, emissive: 0xff1100, emissiveIntensity: 1
+  });
+  const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+  arrow.rotation.x = Math.PI / 2;
+  arrow.position.set(i, 0.08, 1);
+  bowlingGroup.add(arrow);
+}
+
+// Foul line
+const foulGeo = new THREE.PlaneGeometry(1.8, 0.03);
+const foulMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 2 });
+const foulLine = new THREE.Mesh(foulGeo, foulMat);
+foulLine.rotation.x = -Math.PI / 2;
+foulLine.position.set(0, 0.06, 3);
+bowlingGroup.add(foulLine);
+
+// Pin setup (triangle formation)
+const pinPositions = [];
+const rows = [
+  [{ x: 0, z: -13 }],
+  [{ x: -0.18, z: -13.35 }, { x: 0.18, z: -13.35 }],
+  [{ x: -0.36, z: -13.7 }, { x: 0, z: -13.7 }, { x: 0.36, z: -13.7 }],
+  [{ x: -0.54, z: -14.05 }, { x: -0.18, z: -14.05 }, { x: 0.18, z: -14.05 }, { x: 0.54, z: -14.05 }]
+];
+rows.forEach(row => row.forEach(p => pinPositions.push(p)));
+
+const pins = [];
+const pinMeshes = [];
+
+function createPin() {
+  const pinGroup = new THREE.Group();
+  // Body (bottle shape using lathe)
+  const points = [];
+  for (let i = 0; i <= 20; i++) {
+    const t = i / 20;
+    let r;
+    if (t < 0.1) r = 0.01 + t * 0.5; // base
+    else if (t < 0.5) r = 0.06 + Math.sin(t * Math.PI) * 0.04;
+    else if (t < 0.7) r = 0.08 - (t - 0.5) * 0.2;
+    else r = 0.03 + (1 - t) * 0.05; // neck
+    points.push(new THREE.Vector2(r, t * 0.35));
+  }
+  const pinGeo = new THREE.LatheGeometry(points, 16);
+  const pinMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.3, metalness: 0.1
+  });
+  const pinMesh = new THREE.Mesh(pinGeo, pinMat);
+  pinMesh.castShadow = true;
+  pinGroup.add(pinMesh);
+
+  // Red stripe
+  const stripePoints = [];
+  for (let i = 0; i <= 8; i++) {
+    const t = 0.45 + i / 8 * 0.15;
+    let r;
+    if (t < 0.5) r = 0.08 - (t - 0.45) * 0.1;
+    else r = 0.055 - (t - 0.5) * 0.15;
+    stripePoints.push(new THREE.Vector2(r + 0.002, t * 0.35));
+  }
+  const stripeGeo = new THREE.LatheGeometry(stripePoints, 16);
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.3 });
+  const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+  pinGroup.add(stripe);
+
+  return pinGroup;
+}
+
+function setupPins() {
+  // Remove old pins
+  pinMeshes.forEach(p => bowlingGroup.remove(p));
+  pinMeshes.length = 0;
+  pins.length = 0;
+
+  pinPositions.forEach(pos => {
+    const pin = createPin();
+    pin.position.set(pos.x, 0.05, pos.z);
+    pin.userData = { standing: true, velocity: new THREE.Vector3(), angVelocity: new THREE.Vector3(), pos: pos };
+    bowlingGroup.add(pin);
+    pinMeshes.push(pin);
+    pins.push({ mesh: pin, standing: true, velocity: new THREE.Vector3(), angVelocity: new THREE.Vector3() });
+  });
+}
+setupPins();
+
+// Bowling ball
+const ballGeo = new THREE.SphereGeometry(0.12, 32, 32);
+const ballMat = new THREE.MeshStandardMaterial({
+  color: 0x1a1aff, roughness: 0.2, metalness: 0.5,
+  envMapIntensity: 1
+});
+const bowlingBall = new THREE.Mesh(ballGeo, ballMat);
+bowlingBall.castShadow = true;
+bowlingBall.position.set(0, 0.18, 3);
+bowlingGroup.add(bowlingBall);
+
+// Finger holes
+[[-0.04, 0.03], [0, 0.06], [0.04, 0.03]].forEach(([x, z]) => {
+  const holeGeo = new THREE.SphereGeometry(0.018, 8, 8);
+  const holeMat = new THREE.MeshStandardMaterial({ color: 0x000022 });
+  const hole = new THREE.Mesh(holeGeo, holeMat);
+  hole.position.set(x, 0.13, z - 0.09);
+  bowlingBall.add(hole);
+});
+
+// Ball state
+let ballState = 'idle'; // idle, throwing, rolling, resetting
+let ballVelocity = new THREE.Vector3();
+let ballSpin = new THREE.Vector3();
+let bowlingScore = 0;
+let pinsKnockedThisThrow = 0;
+
+// Pin setter machine (back)
+const pinSetterGeo = new THREE.BoxGeometry(2, 0.5, 0.3);
+const pinSetterMat = new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.9 });
+const pinSetter = new THREE.Mesh(pinSetterGeo, pinSetterMat);
+pinSetter.position.set(0, 2, -15);
+bowlingGroup.add(pinSetter);
+
+// Lane lights
+[-0.5, 0, 0.5].forEach(x => {
+  const laneLight = new THREE.PointLight(0xffffee, 1, 8);
+  laneLight.position.set(x, 2.5, -10);
+  bowlingGroup.add(laneLight);
+});
+
+// ─── GOALKEEPER GAME ──────────────────────────────────────────────────────────
+const goalGroup = new THREE.Group();
+goalGroup.visible = false;
+scene.add(goalGroup);
+
+// Football field section
+const fieldGeo = new THREE.PlaneGeometry(16, 20);
+const fieldMat = new THREE.MeshStandardMaterial({
+  color: 0x1a5c1a, roughness: 0.9
+});
+const field = new THREE.Mesh(fieldGeo, fieldMat);
+field.rotation.x = -Math.PI / 2;
+field.position.set(0, 0.02, -2);
+field.receiveShadow = true;
+goalGroup.add(field);
+
+// Field lines
+function addFieldLine(w, h, pos) {
+  const geo = new THREE.PlaneGeometry(w, h);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, opacity: 0.8, transparent: true });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.copy(pos);
+  mesh.position.y = 0.03;
+  goalGroup.add(mesh);
+}
+addFieldLine(6, 0.05, new THREE.Vector3(0, 0, -1));
+addFieldLine(0.05, 2, new THREE.Vector3(-3, 0, -1.5));
+addFieldLine(0.05, 2, new THREE.Vector3(3, 0, -1.5));
+addFieldLine(6, 0.05, new THREE.Vector3(0, 0, -2));
+
+// Goal posts
+function createGoalPost() {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.2, metalness: 0.8
+  });
+
+  const postGroup = new THREE.Group();
+  const pipeGeo = (r, h) => new THREE.CylinderGeometry(r, r, h, 12);
+
+  // Crossbar
+  const crossbar = new THREE.Mesh(pipeGeo(0.05, 7.32), mat);
+  crossbar.rotation.z = Math.PI / 2;
+  crossbar.position.set(0, 2.44, 0);
+  postGroup.add(crossbar);
+
+  // Posts
+  [-3.66, 3.66].forEach(x => {
+    const post = new THREE.Mesh(pipeGeo(0.05, 2.44), mat);
+    post.position.set(x, 1.22, 0);
+    postGroup.add(post);
+  });
+
+  // Net
+  const netCanvas = document.createElement('canvas');
+  netCanvas.width = netCanvas.height = 256;
+  const nCtx = netCanvas.getContext('2d');
+  nCtx.fillStyle = 'rgba(0,0,0,0)';
+  nCtx.clearRect(0, 0, 256, 256);
+  nCtx.strokeStyle = 'rgba(255,255,255,0.6)';
+  nCtx.lineWidth = 2;
+  for (let i = 0; i <= 256; i += 16) {
+    nCtx.beginPath(); nCtx.moveTo(i, 0); nCtx.lineTo(i, 256); nCtx.stroke();
+    nCtx.beginPath(); nCtx.moveTo(0, i); nCtx.lineTo(256, i); nCtx.stroke();
+  }
+  const netTex = new THREE.CanvasTexture(netCanvas);
+
+  // Back net
+  const backNetGeo = new THREE.PlaneGeometry(7.32, 2.44);
+  const netMat = new THREE.MeshBasicMaterial({ map: netTex, transparent: true, side: THREE.DoubleSide });
+  const backNet = new THREE.Mesh(backNetGeo, netMat);
+  backNet.position.set(0, 1.22, -1);
+  postGroup.add(backNet);
+
+  // Top net
+  const topNetGeo = new THREE.PlaneGeometry(7.32, 1);
+  const topNet = new THREE.Mesh(topNetGeo, netMat);
+  topNet.rotation.x = -Math.PI / 2;
+  topNet.position.set(0, 2.44, -0.5);
+  postGroup.add(topNet);
+
+  // Side nets
+  [-3.66, 3.66].forEach(x => {
+    const sideNetGeo = new THREE.PlaneGeometry(1, 2.44);
+    const sideNet = new THREE.Mesh(sideNetGeo, netMat);
+    sideNet.rotation.y = Math.PI / 2;
+    sideNet.position.set(x, 1.22, -0.5);
+    postGroup.add(sideNet);
+  });
+
+  return postGroup;
+}
+
+const goalPost = createGoalPost();
+goalPost.position.set(0, 0, -8);
+goalGroup.add(goalPost);
+
+// Goal boundary for collision detection
+const goalBounds = {
+  minX: -3.66, maxX: 3.66,
+  minY: 0, maxY: 2.44,
+  minZ: -9
+};
+
+// Stadium lights
+[[−8, 5, 0], [8, 5, 0], [0, 5, 5]].forEach(([x, y, z]) => {
+  const sl = new THREE.SpotLight(0xffffee, 2, 20, Math.PI / 5, 0.3);
+  sl.position.set(x, y, z);
+  sl.target.position.set(0, 0, -5);
+  goalGroup.add(sl);
+  goalGroup.add(sl.target);
+});
+
+// Footballs array
+const footballs = [];
+let goalkeeperScore = 0;
+let shotsThrown = 0;
+let nextShotTimer = 0;
+let gameActive = false;
+let gameTimeLeft = 60;
+let gameTimer = null;
+
+// Gloves (goalkeeper hands)
+const gloves = [];
+function createGlove(side) {
+  const group = new THREE.Group();
+  // Palm
+  const palmGeo = new THREE.BoxGeometry(0.12, 0.16, 0.05);
+  const gloveMat = new THREE.MeshStandardMaterial({ color: 0xff6600, roughness: 0.7 });
+  const palm = new THREE.Mesh(palmGeo, gloveMat);
+  group.add(palm);
+  // Fingers
+  for (let i = 0; i < 4; i++) {
+    const fingerGeo = new THREE.CapsuleGeometry(0.015, 0.06, 4, 8);
+    const finger = new THREE.Mesh(fingerGeo, gloveMat);
+    finger.position.set(-0.045 + i * 0.03, 0.1, 0);
+    group.add(finger);
+  }
+  // Thumb
+  const thumbGeo = new THREE.CapsuleGeometry(0.018, 0.05, 4, 8);
+  const thumb = new THREE.Mesh(thumbGeo, gloveMat);
+  thumb.position.set(side * 0.085, 0.03, 0.01);
+  thumb.rotation.z = side * 0.6;
+  group.add(thumb);
+  // Green keeper stripes
+  const stripeGeo = new THREE.BoxGeometry(0.12, 0.02, 0.06);
+  const stripeMat2 = new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00aa00 });
+  [-0.03, 0.03].forEach(y => {
+    const s = new THREE.Mesh(stripeGeo, stripeMat2);
+    s.position.y = y;
+    group.add(s);
+  });
+  return group;
+}
+
+// ─── FOOTBALL ─────────────────────────────────────────────────────────────────
+function createFootball() {
+  const group = new THREE.Group();
+  const ballGeo2 = new THREE.SphereGeometry(0.11, 32, 32);
+  // Create football texture
+  const fbCanvas = document.createElement('canvas');
+  fbCanvas.width = fbCanvas.height = 512;
+  const fbCtx = fbCanvas.getContext('2d');
+  fbCtx.fillStyle = '#ffffff';
+  fbCtx.fillRect(0, 0, 512, 512);
+  fbCtx.fillStyle = '#111111';
+  // Pentagon patches (simplified)
+  const patches = [
+    [256, 256], [180, 150], [332, 150], [140, 300],
+    [370, 300], [200, 400], [310, 400], [256, 100],
+    [110, 200], [400, 200]
+  ];
+  patches.forEach(([cx, cy]) => {
+    fbCtx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const angle = (i * 72 - 90) * Math.PI / 180;
+      const x = cx + 38 * Math.cos(angle);
+      const y = cy + 38 * Math.sin(angle);
+      i === 0 ? fbCtx.moveTo(x, y) : fbCtx.lineTo(x, y);
+    }
+    fbCtx.closePath();
+    fbCtx.fill();
+    fbCtx.strokeStyle = '#444';
+    fbCtx.lineWidth = 3;
+    fbCtx.stroke();
+  });
+  fbCtx.strokeStyle = '#555';
+  fbCtx.lineWidth = 2;
+  patches.forEach(([cx, cy]) => {
+    fbCtx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const angle = (i * 72 - 90) * Math.PI / 180;
+      const x = cx + 38 * Math.cos(angle);
+      const y = cy + 38 * Math.sin(angle);
+      const nx = cx + 60 * Math.cos(angle);
+      const ny = cy + 60 * Math.sin(angle);
+      fbCtx.moveTo(x, y);
+      fbCtx.lineTo(nx, ny);
+      fbCtx.stroke();
+    }
+  });
+  const fbTex = new THREE.CanvasTexture(fbCanvas);
+  const fbMat = new THREE.MeshStandardMaterial({ map: fbTex, roughness: 0.5 });
+  const ball = new THREE.Mesh(ballGeo2, fbMat);
+  ball.castShadow = true;
+  group.add(ball);
+  return group;
+}
+
+// Spawn football shot
+function spawnFootball() {
+  if (!gameActive) return;
+  const fb = createFootball();
+  // Random target in goal area
+  const targetX = (Math.random() - 0.5) * 6;
+  const targetY = Math.random() * 2.2 + 0.1;
+  const startZ = 8;
+  const startX = (Math.random() - 0.5) * 2;
+  const startY = 0.5;
+
+  fb.position.set(startX, startY, startZ);
+
+  // Calculate direction toward target with slight curve
+  const dir = new THREE.Vector3(
+    (targetX - startX) * 0.12,
+    (targetY - startY) * 0.12,
+    -1
+  ).normalize().multiplyScalar(0.18 + Math.random() * 0.08);
+
+  fb.userData = {
+    velocity: dir,
+    spin: new THREE.Vector3(
+      (Math.random() - 0.5) * 0.3,
+      (Math.random() - 0.5) * 0.3,
+      (Math.random() - 0.5) * 0.3
+    ),
+    targetX, targetY,
+    active: true,
+    saved: false,
+    scored: false
+  };
+  goalGroup.add(fb);
+  footballs.push(fb);
+  shotsThrown++;
+}
+
+// ─── VR CONTROLLERS ───────────────────────────────────────────────────────────
+const controllerModelFactory = new XRControllerModelFactory();
+const controllers = [];
+const controllerGrips = [];
+
+for (let i = 0; i < 2; i++) {
+  const controller = renderer.xr.getController(i);
+  controller.addEventListener('selectstart', onSelectStart);
+  controller.addEventListener('selectend', onSelectEnd);
+  playerGroup.add(controller);
+
+  // Controller ray
+  const rayGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -3)
+  ]);
+  const rayMat = new THREE.LineBasicMaterial({
+    color: i === 0 ? 0x00ffff : 0xff00ff,
+    transparent: true, opacity: 0.5
+  });
+  const ray = new THREE.Line(rayGeo, rayMat);
+  controller.add(ray);
+
+  const grip = renderer.xr.getControllerGrip(i);
+  const model = controllerModelFactory.createControllerModel(grip);
+  grip.add(model);
+  playerGroup.add(grip);
+
+  controllers.push(controller);
+  controllerGrips.push(grip);
+}
+
+// Gloves attached to controllers
+const leftGlove = createGlove(-1);
+const rightGlove = createGlove(1);
+controllers[0].add(leftGlove);
+controllers[1].add(rightGlove);
+gloves.push(leftGlove, rightGlove);
+
+// ─── INTERACTION ──────────────────────────────────────────────────────────────
+let heldBall = null;
+let throwVelocityHistory = [];
+
+function onSelectStart(event) {
+  const controller = event.target;
+  getAudio(); // Unlock audio
+
+  if (currentGame === 'lobby') {
+    // Check portal proximity
+    portals.forEach(portal => {
+      const d = controller.getWorldPosition(new THREE.Vector3()).distanceTo(
+        portal.group.getWorldPosition(new THREE.Vector3())
+      );
+      if (d < 1.5) {
+        enterGame(portal.gameId);
+      }
+    });
+  } else if (currentGame === 'bowling') {
+    // Grab bowling ball
+    const ctrlPos = new THREE.Vector3();
+    controller.getWorldPosition(ctrlPos);
+    const ballWorldPos = new THREE.Vector3();
+    bowlingBall.getWorldPosition(ballWorldPos);
+
+    if (ctrlPos.distanceTo(ballWorldPos) < 0.4 && ballState === 'idle') {
+      heldBall = { controller, startPos: ctrlPos.clone() };
+      throwVelocityHistory = [];
+      controller.userData.holdingBall = true;
+      playTone(440, 'sine', 0.1, 0.2);
+    }
+  }
+}
+
+function onSelectEnd(event) {
+  const controller = event.target;
+
+  if (heldBall && heldBall.controller === controller) {
+    // Calculate throw velocity from recent positions
+    if (throwVelocityHistory.length >= 2) {
+      const recent = throwVelocityHistory.slice(-4);
+      const vel = new THREE.Vector3();
+      for (let i = 1; i < recent.length; i++) {
+        vel.add(recent[i].clone().sub(recent[i - 1]));
+      }
+      vel.divideScalar(recent.length - 1);
+      vel.multiplyScalar(30); // Amplify
+      ballVelocity.copy(vel);
+      ballSpin.set(
+        (Math.random() - 0.5) * 5,
+        (Math.random() - 0.5) * 2,
+        vel.length() * 2
+      );
+    } else {
+      ballVelocity.set(0, 0.5, -8);
+    }
+    ballState = 'throwing';
+    heldBall = null;
+    controller.userData.holdingBall = false;
+    playTone(300, 'sawtooth', 0.05, 0.3);
+  }
+}
+
+// ─── GAME MANAGEMENT ──────────────────────────────────────────────────────────
+function enterGame(gameId) {
+  currentGame = gameId;
+  lobbyGroup.visible = false;
+
+  const scoreDisplay = document.getElementById('score-display');
+  scoreDisplay.style.display = 'block';
+
+  if (gameId === 'bowling') {
+    bowlingGroup.visible = true;
+    playerGroup.position.set(0, 0, 4);
+    bowlingScore = 0;
+    document.getElementById('game-name').textContent = 'BOLOS';
+    document.getElementById('score-val').textContent = '0';
+    setupPins();
+    resetBall();
+    playTone(880, 'sine', 0.5, 0.3);
+
+  } else if (gameId === 'goalkeeper') {
+    goalGroup.visible = true;
+    playerGroup.position.set(0, 0, -6);
+    goalkeeperScore = 0;
+    shotsThrown = 0;
+    gameActive = true;
+    gameTimeLeft = 60;
+    nextShotTimer = 2;
+    document.getElementById('game-name').textContent = 'PARADAS';
+    document.getElementById('score-val').textContent = '0/0';
+    playTone(880, 'sine', 0.5, 0.3);
+  }
+
+  document.getElementById('info').style.display = 'block';
+}
+
+function exitGame() {
+  currentGame = 'lobby';
+  bowlingGroup.visible = false;
+  goalGroup.visible = false;
+  lobbyGroup.visible = true;
+  gameActive = false;
+  playerGroup.position.set(0, 0, 8);
+  document.getElementById('score-display').style.display = 'none';
+  document.getElementById('info').style.display = 'none';
+  // Clear footballs
+  footballs.forEach(fb => goalGroup.remove(fb));
+  footballs.length = 0;
+}
+
+// ─── BOWLING PHYSICS ──────────────────────────────────────────────────────────
+function resetBall() {
+  ballState = 'idle';
+  bowlingBall.position.set(0, 0.18, 2.5);
+  bowlingBall.rotation.set(0, 0, 0);
+  ballVelocity.set(0, 0, 0);
+  ballSpin.set(0, 0, 0);
+}
+
+function updateBowling(delta) {
+  if (!bowlingGroup.visible) return;
+
+  if (heldBall) {
+    // Move ball to controller
+    const ctrlPos = new THREE.Vector3();
+    heldBall.controller.getWorldPosition(ctrlPos);
+    // Convert to bowling group local space
+    const localPos = bowlingGroup.worldToLocal(ctrlPos.clone());
+    bowlingBall.position.copy(localPos);
+    throwVelocityHistory.push(ctrlPos.clone());
+    if (throwVelocityHistory.length > 8) throwVelocityHistory.shift();
+  }
+
+  if (ballState === 'throwing' || ballState === 'rolling') {
+    // Apply gravity only if airborne
+    if (bowlingBall.position.y > 0.12) {
+      ballVelocity.y -= 9.8 * delta;
+    } else {
+      bowlingBall.position.y = 0.12;
+      if (ballState === 'throwing') {
+        ballState = 'rolling';
+        ballVelocity.y = 0;
+      }
+      // Friction
+      ballVelocity.x *= 0.98;
+      ballVelocity.z *= 0.995;
+    }
+
+    bowlingBall.position.addScaledVector(ballVelocity, delta * 60);
+
+    // Spin visualization
+    bowlingBall.rotation.x += ballVelocity.z * 0.5;
+    bowlingBall.rotation.z -= ballVelocity.x * 0.5;
+
+    // Lane boundary (gutters)
+    if (bowlingBall.position.x > 0.82 || bowlingBall.position.x < -0.82) {
+      ballVelocity.x *= -0.3;
+      bowlingBall.position.x = Math.sign(bowlingBall.position.x) * 0.82;
+    }
+
+    // Pin collision
+    pins.forEach((pin, i) => {
+      if (!pin.standing) return;
+      const pinPos = pinMeshes[i].position;
+      const dx = bowlingBall.position.x - pinPos.x;
+      const dz = bowlingBall.position.z - pinPos.z;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+
+      if (dist < 0.25) {
+        // Knock pin
+        pin.standing = false;
+        pinMeshes[i].userData.falling = true;
+        pinMeshes[i].userData.fallVelocity = new THREE.Vector3(
+          dx * 3 + (Math.random() - 0.5) * 2,
+          2 + Math.random(),
+          dz * 3 + (Math.random() - 0.5)
+        );
+        pinMeshes[i].userData.angVelocity = new THREE.Vector3(
+          (Math.random() - 0.5) * 10,
+          (Math.random() - 0.5) * 5,
+          (Math.random() - 0.5) * 10
+        );
+        pinsKnockedThisThrow++;
+        playStrike();
+
+        // Chain reaction to nearby pins
+        setTimeout(() => {
+          pins.forEach((pin2, j) => {
+            if (!pin2.standing || j === i) return;
+            const p2 = pinMeshes[j].position;
+            const d2 = pinMeshes[i].position.distanceTo(p2);
+            if (d2 < 0.45 && Math.random() > 0.3) {
+              pin2.standing = false;
+              pinMeshes[j].userData.falling = true;
+              pinMeshes[j].userData.fallVelocity = new THREE.Vector3(
+                (p2.x - pinMeshes[i].position.x) * 2 + (Math.random() - 0.5),
+                1.5 + Math.random(),
+                (p2.z - pinMeshes[i].position.z) * 2
+              );
+              pinMeshes[j].userData.angVelocity = new THREE.Vector3(
+                (Math.random() - 0.5) * 8, 0, (Math.random() - 0.5) * 8
+              );
+              pinsKnockedThisThrow++;
+            }
+          });
+        }, 100);
+      }
+    });
+
+    // Update falling pins
+    pinMeshes.forEach(pinMesh => {
+      if (pinMesh.userData.falling) {
+        if (!pinMesh.userData.onGround) {
+          pinMesh.userData.fallVelocity.y -= 15 * delta;
+          pinMesh.position.addScaledVector(pinMesh.userData.fallVelocity, delta);
+          pinMesh.rotation.x += pinMesh.userData.angVelocity.x * delta;
+          pinMesh.rotation.z += pinMesh.userData.angVelocity.z * delta;
+
+          if (pinMesh.position.y < 0.02) {
+            pinMesh.position.y = 0.02;
+            pinMesh.userData.fallVelocity.y *= -0.2;
+            pinMesh.userData.fallVelocity.x *= 0.7;
+            pinMesh.userData.fallVelocity.z *= 0.7;
+            pinMesh.userData.angVelocity.multiplyScalar(0.5);
+            if (Math.abs(pinMesh.userData.fallVelocity.y) < 0.1) {
+              pinMesh.userData.onGround = true;
+            }
+          }
+        }
+      }
+    });
+
+    // Ball went past pins
+    if (bowlingBall.position.z < -15.5) {
+      const knocked = pins.filter(p => !p.standing).length;
+      bowlingScore += knocked;
+      document.getElementById('score-val').textContent = bowlingScore;
+      if (knocked === 10) {
+        // STRIKE!
+        playGoalSound();
+      }
+      setTimeout(() => {
+        setupPins();
+        resetBall();
+      }, 3000);
+      ballState = 'resetting';
+    }
+
+    // Ball off lane
+    if (bowlingBall.position.z > 6) {
+      resetBall();
+    }
+  }
+
+  // Non-VR mouse bowling (keyboard test)
+  if (!renderer.xr.isPresenting) {
+    bowlingBall.position.y = 0.18;
+  }
+}
+
+// ─── GOALKEEPER PHYSICS ───────────────────────────────────────────────────────
+const raycaster = new THREE.Raycaster();
+const gloveRadius = 0.2;
+
+function updateGoalkeeper(delta) {
+  if (!goalGroup.visible) return;
+
+  // Timer
+  if (gameActive) {
+    gameTimeLeft -= delta;
+    if (gameTimeLeft <= 0) {
+      gameActive = false;
+      gameTimeLeft = 0;
+      // Show final score
+      document.getElementById('score-val').textContent =
+        `${goalkeeperScore}/${shotsThrown}`;
+    }
+
+    nextShotTimer -= delta;
+    if (nextShotTimer <= 0) {
+      spawnFootball();
+      // Progressive difficulty
+      const difficulty = Math.max(0.8, 2.5 - (60 - gameTimeLeft) / 30);
+      nextShotTimer = difficulty + Math.random() * 0.5;
+    }
+  }
+
+  // Update footballs
+  for (let i = footballs.length - 1; i >= 0; i--) {
+    const fb = footballs[i];
+    if (!fb.userData.active) continue;
+
+    const vel = fb.userData.velocity;
+
+    // Gravity and movement
+    vel.y -= 0.004;
+    fb.position.addScaledVector(vel, 1);
+    fb.rotation.x += fb.userData.spin.x;
+    fb.rotation.y += fb.userData.spin.y;
+    fb.rotation.z += fb.userData.spin.z;
+
+    // Check glove collision (VR controllers or mouse)
+    let saved = false;
+    controllers.forEach((ctrl, ci) => {
+      if (!renderer.xr.isPresenting) return;
+      const ctrlWorldPos = new THREE.Vector3();
+      ctrl.getWorldPosition(ctrlWorldPos);
+      const fbWorldPos = new THREE.Vector3();
+      fb.getWorldPosition(fbWorldPos);
+      if (ctrlWorldPos.distanceTo(fbWorldPos) < 0.35) {
+        saved = true;
+      }
+    });
+
+    if (saved && !fb.userData.saved && !fb.userData.scored) {
+      fb.userData.saved = true;
+      fb.userData.active = false;
+      goalkeeperScore++;
+      document.getElementById('score-val').textContent =
+        `${goalkeeperScore}/${shotsThrown}`;
+      playSaveSound();
+      // Bounce ball away
+      fb.userData.velocity.set(
+        (Math.random() - 0.5) * 0.15,
+        0.1 + Math.random() * 0.1,
+        0.1
+      );
+      setTimeout(() => {
+        const idx = footballs.indexOf(fb);
+        if (idx > -1) {
+          goalGroup.remove(fb);
+          footballs.splice(idx, 1);
+        }
+      }, 1500);
+      continue;
+    }
+
+    // Goal detection
+    const fbPos = fb.position;
+    if (fbPos.z < goalBounds.minZ + 1 && !fb.userData.scored && !fb.userData.saved) {
+      if (fbPos.x > goalBounds.minX && fbPos.x < goalBounds.maxX &&
+          fbPos.y > goalBounds.minY && fbPos.y < goalBounds.maxY) {
+        fb.userData.scored = true;
+        fb.userData.active = false;
+        playTone(200, 'sawtooth', 0.4, 0.5);
+        // Net reaction - flash
+        setTimeout(() => {
+          goalGroup.remove(fb);
+          const idx = footballs.indexOf(fb);
+          if (idx > -1) footballs.splice(idx, 1);
+        }, 1000);
+        continue;
+      }
+    }
+
+    // Remove if too far
+    if (fbPos.z < -12 || fbPos.y < -1 || Math.abs(fbPos.x) > 8) {
+      goalGroup.remove(fb);
+      footballs.splice(i, 1);
+    }
+  }
+}
+
+// ─── MOUSE / DESKTOP CONTROLS ─────────────────────────────────────────────────
+let mouseX = 0, mouseY = 0;
+let keys = {};
+document.addEventListener('keydown', e => keys[e.code] = true);
+document.addEventListener('keyup', e => keys[e.code] = false);
+document.addEventListener('mousemove', e => {
+  mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
+  mouseY = -(e.clientY / window.innerHeight - 0.5) * 2;
+});
+canvas.addEventListener('click', () => {
+  if (currentGame === 'lobby') {
+    // Cast ray from camera to portals
+    portals.forEach(portal => {
+      const portalWorldPos = portal.group.getWorldPosition(new THREE.Vector3());
+      const camPos = camera.getWorldPosition(new THREE.Vector3());
+      if (camPos.distanceTo(portalWorldPos) < 4) {
+        enterGame(portal.gameId);
+      }
+    });
+  } else if (currentGame === 'bowling' && ballState === 'idle') {
+    // Desktop throw
+    ballVelocity.set(mouseX * 0.05, 0.1, -0.35);
+    ballState = 'throwing';
+  }
+});
+
+// ─── VR BUTTON ────────────────────────────────────────────────────────────────
+document.getElementById('vrBtn').addEventListener('click', async () => {
+  getAudio();
+  if (!navigator.xr) {
+    alert('WebXR no disponible. Usa Meta Quest Browser o Chrome con WebXR.');
+    return;
+  }
+  try {
+    const supported = await navigator.xr.isSessionSupported('immersive-vr');
+    if (!supported) {
+      alert('VR inmersivo no soportado en este dispositivo/navegador.');
+      return;
+    }
+  } catch (e) {}
+
+  const btn = VRButton.createButton(renderer);
+  btn.click();
+  document.getElementById('overlay').style.display = 'none';
+});
+
+// Also allow entering without VR
+document.addEventListener('keydown', e => {
+  if (e.code === 'Escape') {
+    if (currentGame !== 'lobby') exitGame();
+  }
+  if (e.code === 'Space' && currentGame === 'lobby') {
+    document.getElementById('overlay').style.display = 'none';
+  }
+});
+
+// ─── DESKTOP PREVIEW MODE ─────────────────────────────────────────────────────
+let camYaw = 0, camPitch = 0;
+canvas.addEventListener('click', () => canvas.requestPointerLock?.());
+document.addEventListener('mousemove', e => {
+  if (document.pointerLockElement === canvas) {
+    camYaw -= e.movementX * 0.002;
+    camPitch -= e.movementY * 0.002;
+    camPitch = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, camPitch));
+  }
+});
+
+// ─── PORTAL ANIMATIONS ────────────────────────────────────────────────────────
+let portalTime = 0;
+
+function animatePortals(t) {
+  portalTime = t;
+  portals.forEach((portal, i) => {
+    portal.group.rotation.y = Math.sin(t * 0.5 + i * Math.PI) * 0.1;
+    portal.frame.material.emissiveIntensity = 1.5 + Math.sin(t * 2 + i) * 0.5;
+
+    // Floating animation
+    portal.group.position.y = portal.pos.y + Math.sin(t + i * Math.PI) * 0.1;
+  });
+
+  // Ring pulse
+  ring.material.emissiveIntensity = 2 + Math.sin(t * 3) * 1;
+  ring.rotation.z = t * 0.2;
+
+  // Ceiling lights flicker
+  ceilingLights.forEach((light, i) => {
+    light.intensity = 2.5 + Math.sin(t * 1.5 + i * 1.3) * 0.5;
+  });
+}
+
+// ─── MAIN ANIMATION LOOP ──────────────────────────────────────────────────────
+const clock = new THREE.Clock();
+let prevTime = 0;
+
+// Desktop camera orbit
+function updateDesktopCamera(t) {
+  if (!renderer.xr.isPresenting) {
+    // WASD movement
+    const speed = 0.04;
+    const forward = new THREE.Vector3(-Math.sin(camYaw), 0, -Math.cos(camYaw));
+    const right = new THREE.Vector3(Math.cos(camYaw), 0, -Math.sin(camYaw));
+
+    if (keys['KeyW'] || keys['ArrowUp']) playerGroup.position.addScaledVector(forward, speed);
+    if (keys['KeyS'] || keys['ArrowDown']) playerGroup.position.addScaledVector(forward, -speed);
+    if (keys['KeyA'] || keys['ArrowLeft']) playerGroup.position.addScaledVector(right, -speed);
+    if (keys['KeyD'] || keys['ArrowRight']) playerGroup.position.addScaledVector(right, speed);
+
+    camera.rotation.set(camPitch, camYaw, 0, 'YXZ');
+  }
+}
+
+// Dummy controller positions for desktop goalkeeper
+let dummyCtrlPos = new THREE.Vector3(0, 1.2, -7);
+document.addEventListener('mousemove', e => {
+  if (currentGame === 'goalkeeper' && !renderer.xr.isPresenting) {
+    dummyCtrlPos.x = (e.clientX / window.innerWidth - 0.5) * 6;
+    dummyCtrlPos.y = (1 - e.clientY / window.innerHeight) * 2.5;
+  }
+});
+
+renderer.setAnimationLoop((time) => {
+  const t = time * 0.001;
+  const delta = Math.min(t - prevTime, 0.05);
+  prevTime = t;
+
+  animatePortals(t);
+  updateDesktopCamera(t);
+  updateBowling(delta);
+  updateGoalkeeper(delta);
+
+  // Desktop goalkeeper mouse cursor as "hand"
+  if (currentGame === 'goalkeeper' && !renderer.xr.isPresenting) {
+    footballs.forEach(fb => {
+      const fbPos = fb.position;
+      const worldDummy = goalGroup.localToWorld(dummyCtrlPos.clone());
+      if (fb.userData.active && worldDummy.distanceTo(goalGroup.localToWorld(fbPos.clone())) < 0.5) {
+        if (!fb.userData.saved && !fb.userData.scored) {
+          fb.userData.saved = true;
+          fb.userData.active = false;
+          goalkeeperScore++;
+          document.getElementById('score-val').textContent = `${goalkeeperScore}/${shotsThrown}`;
+          playSaveSound();
+        }
+      }
+    });
+  }
+
+  renderer.render(scene, camera);
+});
+
+// ─── ENTER WITHOUT VR (desktop preview) ───────────────────────────────────────
+document.getElementById('vrBtn').addEventListener('click', (e) => {
+  // Also allow non-VR entry
+  setTimeout(() => {
+    if (!renderer.xr.isPresenting) {
+      document.getElementById('overlay').style.display = 'none';
+      document.getElementById('info').style.display = 'block';
+      document.getElementById('info').textContent =
+        'WASD: mover · Ratón: mirar · Click: interactuar · ESC: salir';
+    }
+  }, 500);
+});
+
+// If WebXR not available, offer desktop mode anyway
+setTimeout(() => {
+  if (!navigator.xr) {
+    const btn = document.getElementById('vrBtn');
+    btn.textContent = 'ENTRAR (ESCRITORIO)';
+    btn.addEventListener('click', () => {
+      document.getElementById('overlay').style.display = 'none';
+    }, { once: true });
+  }
+}, 100);
+
+</script>
+</body>
+</html>
